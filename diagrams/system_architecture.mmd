@@ -1,0 +1,49 @@
+flowchart TD
+    U["Owner<br/>(Streamlit UI / CLI)"] -->|"pet info + time budget"| PLAN["PLAN<br/>request task suggestions"]
+
+    subgraph RAG["RAG Layer — ai_assistant.py"]
+        direction TB
+        KB["KnowledgeBase<br/>(Retriever)<br/>knowledge/*.md"]
+        GEN["GeminiClient<br/>(Generator)"]
+        VAL{"Validator<br/>matches Task schema?"}
+        KB -->|"top-k relevant chunks"| GEN
+        GEN -->|"raw JSON"| VAL
+        VAL -->|"invalid — error fed back"| GEN
+    end
+
+    PLAN --> KB
+    VAL -->|"valid — candidate Task(s)"| ACT
+
+    subgraph AGENT["Agentic Layer — agentic_planner.py"]
+        direction TB
+        ACT["ACT<br/>stage candidates into a<br/>copy of the real Scheduler"]
+        CHECK{"CHECK<br/>build_daily_schedule() /<br/>detect_conflicts()"}
+        REV["REVISE<br/>ask Gemini to shorten /<br/>reprioritize the failing task"]
+        ACT --> CHECK
+        CHECK -->|"fits"| RESULT["accepted / revised task"]
+        CHECK -->|"doesn't fit<br/>(over budget or conflicts)"| REV
+        REV -->|"iterations remain"| ACT
+        REV -->|"iterations exhausted"| DROP["dropped<br/>(reason recorded)"]
+    end
+
+    RESULT --> HUMAN{"Owner reviews<br/>(accept / uncheck / Apply)"}
+    DROP --> HUMAN
+    HUMAN -->|"applied"| SCHED["Scheduler<br/>real daily schedule:<br/>sorted, filtered, conflict-checked"]
+    HUMAN -->|"unchecked / ignored"| DISCARD["discarded — never added"]
+
+    subgraph TEST["Automated Testing — tests/ (offline evaluator)"]
+        direction TB
+        FAKE["FakeGeminiClient<br/>(scripted responses,<br/>no network/API key)"]
+        T1["test_ai_assistant.py<br/>retrieval, validation, retry"]
+        T2["test_agentic_planner.py<br/>plan/act/check/revise,<br/>no real-data mutation"]
+        FAKE --> T1
+        FAKE --> T2
+    end
+
+    T1 -.exercises.-> RAG
+    T2 -.exercises.-> AGENT
+
+    LOG[("logs/ai_interactions.log")]
+    VAL -.every attempt logged.-> LOG
+    CHECK -.every attempt logged.-> LOG
+    REV -.every attempt logged.-> LOG

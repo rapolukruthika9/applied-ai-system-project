@@ -171,6 +171,14 @@ and a live (non-mocked) integration test against the real Gemini API.
   the real schedule's time budget and conflicts, and automatically revises anything that doesn't
   fit (`SchedulingAgent.plan_schedule`)
 
+## Diagrams
+
+- `diagrams/system_architecture.mmd` -- system-level view: components (retriever, generator/
+  validator, agent, human checkpoint, offline evaluator/tester), data flow (input -> RAG -> agentic
+  layer -> human review -> real schedule), and where testing/logging sit in the loop.
+- `diagrams/uml_final.mmd` -- class-level view of every class and its relationships (as-built).
+- `diagrams/uml.mmd` -- earlier design draft, kept for reference.
+
 ## Architecture
 
 | Feature | Method(s) | Notes |
