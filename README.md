@@ -162,6 +162,29 @@ Agent result: Revised 'Long trail hike': 60min -> 15min (shortened to fit the 10
   reasonably-off suggestion without keeping the owner waiting on repeated API calls; if revision
   still fails, the task is dropped with a stated reason instead of retried forever.
 
+## Reliability and Evaluation
+
+Beyond the pytest suite (unit-level correctness), `eval_reliability.py` is a standalone harness that
+scores the AI pipeline's *reliability* end-to-end against 9 representative and adversarial
+scenarios — well-formed output, malformed output, out-of-range values, an unknown pet species, a
+task that fits immediately, one that needs revision, one that still fails after revision, and a
+check that the agent never mutates real data. Run it with:
+
+```bash
+python eval_reliability.py    # writes EVALUATION.md and prints the same report to stdout
+```
+
+**Summary:** 9 out of 9 reliability checks passed. 4 of 9 scenarios required a guardrail
+retry/revision call before producing a usable result, and all of them recovered successfully
+rather than failing silently. Full results table: [`EVALUATION.md`](EVALUATION.md).
+
+This harness is intentionally scoped to **pipeline** reliability (does the retry guardrail recover,
+does the agent drop gracefully instead of looping forever, does staging ever touch real data) rather
+than **output-quality** evaluation (is a live Gemini suggestion actually good pet advice) — the
+latter would need live-call human evaluation, which wasn't available while building this in an
+offline sandbox with no network access. That gap is documented explicitly in
+`EVALUATION.md`'s Limitations section, and in this system's limitations in `model_card.md`.
+
 ## Testing Summary
 
 **What worked:** the scheduler tests from Modules 1–3 (`tests/test_pawpal.py`) and the new AI tests
@@ -227,6 +250,8 @@ main.py                 # CLI demo (scheduler + both AI features)
 pawpal_system.py        # Owner / Pet / Task / Scheduler (core domain logic, Modules 1-3)
 ai_assistant.py         # KnowledgeBase + PetCareAssistant (RAG layer)
 agentic_planner.py      # SchedulingAgent (agentic plan/act/check/revise layer)
+eval_reliability.py     # Standalone reliability evaluation harness (Phase 4)
+EVALUATION.md            # Generated report from eval_reliability.py
 knowledge/               # Care-guideline markdown files (retrieval source)
 logs/                    # ai_interactions.log written at runtime
 tests/                   # pytest suite (scheduler + both AI layers, fully offline)
