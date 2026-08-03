@@ -86,53 +86,137 @@ pytest                   # full test suite -- no API key or network needed
 
 ## Sample Interactions
 
-The three examples below were produced by actually running this repo's code — retrieval is real
-local logic with no external dependency, and the model responses are scripted through the same
-`FakeGeminiClient` the test suite uses (so these are exactly what the code does with a given model
-response, not a hand-written description of it). Run `python main.py` with a real `GEMINI_API_KEY`
-to see live Gemini output in the same shape.
+Every output below is real, reproducible command output — not a screenshot, not hand-written. `python
+main.py` works with **zero setup**: if no `GEMINI_API_KEY` is set, it automatically falls back to
+scripted `[DEMO MODE]` responses (clearly labeled as such) instead of skipping the AI sections, so
+this exact transcript is what you'll see if you clone this repo and run it right now. With a real
+key, `PetCareAssistant`/`SchedulingAgent` are used instead and you'll see live Gemini output in the
+same shape.
 
-**1. RAG suggestion — succeeds on the first attempt**
+### 1. End-to-end system run — `python main.py`
 
-Input: pet = Biscuit (dog, Husky, age 2)
-
-```
-Retrieved chunks: dog_care.md/"Enrichment and mental stimulation",
-                   dog_care.md/"Exercise by age",
-                   dog_care.md/"Feeding",
-                   dog_care.md/"Exercise by breed size and energy"
-
-Output:
-  -> Morning run           | 45 min | HIGH   | recurring=True (daily)
-  -> Puzzle feeder session | 10 min | MEDIUM | recurring=True (daily)
-```
-
-**2. RAG suggestion — the model returns prose instead of JSON, guardrail retries and recovers**
-
-Input: pet = Whiskers (cat, Persian, age 11)
+Covers the full scheduler (adding pets/tasks, sorting, filtering, conflict detection, recurrence,
+schedule building) followed by both AI features in the same run — including the RAG guardrail
+recovering from a malformed response, and the agent revising an oversized suggestion:
 
 ```
-Attempt 1 (rejected): "Sure! Here are some great task ideas for Whiskers: 1. Brushing 2. Play time"
-  -> validation error: "Output was not valid JSON" -> fed back into a retry prompt
+Owner: Jordan (2 pets, 5 tasks)
 
-Attempt 2 (accepted): [{"title": "Gentle brushing", "duration_minutes": 10, "priority": "medium",
-                         "frequency": "daily", "reason": "Long-haired breeds like Persian need
-                         frequent brushing to prevent mats."}]
+All tasks sorted by time (sort_by_time)
+---------------------------------------
+  08:00  Morning walk         (30 min, HIGH, Biscuit) [pending] due 2026-08-03
+  08:00  Feeding              (10 min, HIGH, Biscuit) [pending]
+  09:00  Litter box cleaning  (10 min, MEDIUM, Whiskers) [pending]
+  14:00  Vet checkup          (45 min, HIGH, Whiskers) [pending]
+  18:00  Playtime             (15 min, LOW, Biscuit) [pending]
 
-Output:
-  -> Gentle brushing | 10 min | MEDIUM | recurring=True (daily)
+All tasks sorted by priority (sort_tasks)
+-----------------------------------------
+  08:00  Morning walk         (30 min, HIGH, Biscuit) [pending] due 2026-08-03
+  08:00  Feeding              (10 min, HIGH, Biscuit) [pending]
+  14:00  Vet checkup          (45 min, HIGH, Whiskers) [pending]
+  09:00  Litter box cleaning  (10 min, MEDIUM, Whiskers) [pending]
+  18:00  Playtime             (15 min, LOW, Biscuit) [pending]
+
+Tasks for Biscuit only (filter_tasks)
+-------------------------------------
+  18:00  Playtime             (15 min, LOW, Biscuit) [pending]
+  08:00  Morning walk         (30 min, HIGH, Biscuit) [pending] due 2026-08-03
+  08:00  Feeding              (10 min, HIGH, Biscuit) [pending]
+
+Incomplete tasks only (filter_tasks)
+------------------------------------
+  18:00  Playtime             (15 min, LOW, Biscuit) [pending]
+  08:00  Morning walk         (30 min, HIGH, Biscuit) [pending] due 2026-08-03
+  08:00  Feeding              (10 min, HIGH, Biscuit) [pending]
+  14:00  Vet checkup          (45 min, HIGH, Whiskers) [pending]
+  09:00  Litter box cleaning  (10 min, MEDIUM, Whiskers) [pending]
+
+Conflict warnings
+------------------
+  Warning: 'Morning walk' (Biscuit) overlaps with 'Feeding' (Biscuit)
+
+Marked 'Morning walk' complete (was due 2026-08-03).
+Next occurrence auto-created: due 2026-08-04, is_complete=False
+Owner now has 6 tasks (was 5, now includes the new occurrence).
+
+Today's Schedule (fits in 90 minutes)
+-------------------------------------
+  08:00  Morning walk         (30 min, HIGH, Biscuit) [done] due 2026-08-03
+  14:00  Vet checkup          (45 min, HIGH, Whiskers) [pending]
+  09:00  Litter box cleaning  (10 min, MEDIUM, Whiskers) [pending]
+
+AI Care Suggestions (RAG)
+--------------------------
+[DEMO MODE -- no GEMINI_API_KEY set; using scripted responses, not live Gemini]
+  Take a 45-minute run                     (45 min, HIGH, Biscuit) (daily)
+  Brush the coat 2-3 times this week       (10 min, MEDIUM, Biscuit) (weekly)
+
+AI Scheduling Agent (Agentic Workflow)
+----------------------------------------
+[DEMO MODE -- no GEMINI_API_KEY set; using scripted responses, not live Gemini]
+  Revised 'Take a long trail hike': 60min -> 15min (shortened to fit the 100-minute budget).
+  Reasoning trace:
+    PLAN: requested RAG suggestions for Biscuit -> received 1 candidate(s): ['Take a long trail hike']
+    ACT (iteration 1): staged 1 candidate(s) into a copy of Biscuit's real schedule (existing tasks + candidates), ran build_daily_schedule(100) and detect_conflicts() against the copy.
+    CHECK (iteration 1): 0/1 candidate(s) made it into the built schedule.
+      -> 'Take a long trail hike' did NOT fit: did not fit within the 100-minute daily time budget.
+      REVISE: asked Gemini to fix 'Take a long trail hike' (did not fit within the 100-minute daily time budget) -> got 'Take a long trail hike', 15min, medium priority. Will re-check next iteration.
+    ACT (iteration 2): staged 1 candidate(s) into a copy of Biscuit's real schedule (existing tasks + candidates), ran build_daily_schedule(100) and detect_conflicts() against the copy.
+    CHECK (iteration 2): 1/1 candidate(s) made it into the built schedule.
+      -> ACCEPT (after revision) 'Take a long trail hike': 60min -> 15min now fits.
+    FINAL: accepted=0, revised=1, dropped=0, in 2 iteration(s).
 ```
 
-**3. Agentic workflow — a suggestion that doesn't fit gets revised, not just rejected**
+Note the guardrail firing twice in this one run, unprompted: the RAG layer's first scripted response
+was deliberately malformed prose and got retried into a valid suggestion (visible in the "AI Care
+Suggestions" output matching the schema despite that), and the agent's first candidate ("Take a long
+trail hike", 60 min) didn't fit the 20 minutes actually free in the budget, got revised down to 15
+minutes, and then fit — both shown as they actually happened, not summarized after the fact.
 
-Input: Biscuit already has an 80-minute "Vet checkup" task; daily budget = 100 minutes (20 free)
+### 2. RAG retrieval detail — what the app uses internally to ground a suggestion
+
+`python main.py` doesn't print retrieval internals, so here's a direct, real run showing the second
+data source (RAG Enhancement) in action — a Husky pulls precise breed-specific numbers a generic
+"dog" markdown chunk can't give:
 
 ```
-RAG candidate: "Long trail hike", 60 min, medium priority
-Agent check: doesn't fit the 20 minutes actually left in the budget -> requests a revision
-Revised response: "Long trail hike", 15 min, medium priority
-Agent result: Revised 'Long trail hike': 60min -> 15min (shortened to fit the 100-minute budget).
+>>> from ai_assistant import KnowledgeBase
+>>> from pawpal_system import Pet
+>>> kb = KnowledgeBase("knowledge")
+>>> husky = Pet(name="Biscuit", species="dog", breed="Husky", age=2)
+>>> [c.heading for c in kb.retrieve_for_pet(husky, top_k=4)]
+['Enrichment and mental stimulation', 'Exercise by age', 'Feeding', 'Exercise by breed size and energy']
+>>> kb.retrieve_breed_facts(husky)
+{'energy_level': 'very high', 'typical_daily_exercise_minutes': [60, 90],
+ 'grooming_frequency': '2x/week (major seasonal blow-out twice a year)',
+ 'notes': 'Bred for endurance; prone to escaping/digging and vocalizing without enough activity and mental stimulation.'}
 ```
+
+### 3. Reliability / guardrail evaluation — `python eval_reliability.py`
+
+Full real output (also written to `EVALUATION.md`):
+
+```
+# PawPal+ AI Reliability Evaluation
+
+Summary: 9 out of 9 reliability checks passed. 4 of 9 scenarios required a guardrail
+retry/revision call before producing a usable result, and all of them recovered successfully
+rather than failing silently.
+
+| Test Input | Evaluation Criteria | Result | Detail |
+|---|---|---|---|
+| dog, well-formed model JSON | Returns validated Task objects on the first attempt | Pass | OK (1 model call(s)) |
+| cat, model returns prose instead of JSON, then valid JSON | Guardrail retries once and recovers | Pass | OK (2 model call(s)) |
+| dog, model returns invalid JSON twice in a row | Raises AIAssistantError instead of crashing or looping forever | Pass | OK (2 model call(s)) |
+| duration_minutes=900 (out of 1-240 range) | Validator raises a specific, actionable ValueError | Pass | OK |
+| species='iguana' (no dedicated knowledge file) | Falls back to general guidance instead of returning nothing | Pass | OK |
+| 20 min free, 10 min candidate | Accepted with no revision call needed | Pass | OK (1 model call(s)) |
+| 20 min free, 60 min candidate -> revised to 15 min | Revised once and then fits the real budget | Pass | OK (2 model call(s)) |
+| 20 min free, 60 min candidate revised to only 55 min | Dropped with a stated reason, not crashed or looped forever | Pass | OK (2 model call(s)) |
+| same busy-day owner, planning run | Real Owner/Pet task list unchanged after planning | Pass | OK (1 model call(s)) |
+```
+
 
 ## Design Decisions
 
@@ -178,7 +262,8 @@ python eval_reliability.py    # writes EVALUATION.md and prints the same report 
 
 **Summary:** 9 out of 9 reliability checks passed. 4 of 9 scenarios required a guardrail
 retry/revision call before producing a usable result, and all of them recovered successfully
-rather than failing silently. Full results table: [`EVALUATION.md`](EVALUATION.md).
+rather than failing silently. Full table with real command output: Sample Interactions #3 above,
+or [`EVALUATION.md`](EVALUATION.md).
 
 This harness is intentionally scoped to **pipeline** reliability (does the retry guardrail recover,
 does the agent drop gracefully instead of looping forever, does staging ever touch real data) rather

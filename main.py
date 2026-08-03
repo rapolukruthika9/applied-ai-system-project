@@ -8,14 +8,34 @@ prove the next occurrence gets created automatically.
 """
 
 from datetime import date
+import json
+import os
 
 from dotenv import load_dotenv
 
-from ai_assistant import AIAssistantError, PetCareAssistant
+from ai_assistant import AIAssistantError, KnowledgeBase, PetCareAssistant
 from agentic_planner import SchedulingAgent
 from pawpal_system import Owner, Pet, Priority, Scheduler, Task, minutes_since_midnight
 
 load_dotenv()
+
+
+class _DemoClient:
+    """Stands in for GeminiClient only when GEMINI_API_KEY isn't set, so
+    `python main.py` still produces a complete, readable demonstration of
+    both AI features out of the box -- no API key required to see them work.
+    Every section that uses this is clearly labeled [DEMO MODE] in the
+    output; this is NOT live model output. The first scripted RAG response
+    is deliberately malformed to also demonstrate the retry guardrail
+    recovering, the same way tests/test_ai_assistant.py does."""
+
+    def __init__(self, responses: list[str]):
+        self._responses = list(responses)
+        self.calls: list[str] = []
+
+    def generate(self, prompt: str) -> str:
+        self.calls.append(prompt)
+        return self._responses.pop(0)
 
 
 def format_time(minutes: int | None) -> str:
@@ -131,37 +151,64 @@ def main() -> None:
     print_tasks("Today's Schedule (fits in 90 minutes)", scheduler.build_daily_schedule(90))
 
     # --- AI Care Suggestions (RAG) ---
-    # Retrieves care guidelines for Biscuit from knowledge/ and asks Gemini for
-    # grounded suggestions. Skips gracefully (doesn't crash the demo) if no
-    # GEMINI_API_KEY is configured, so `python main.py` stays reproducible
-    # even without AI credentials set up.
+    # Retrieves care guidelines for Biscuit from knowledge/ (including
+    # breed_facts.json for Golden Retriever) and asks Gemini for grounded
+    # suggestions. If no GEMINI_API_KEY is configured, falls back to a
+    # scripted [DEMO MODE] response instead of just skipping, so this script
+    # is a complete, reproducible demonstration with zero setup -- including
+    # the retry guardrail, since the first scripted response is deliberately
+    # malformed.
     print("\nAI Care Suggestions (RAG)")
     print("--------------------------")
     try:
-        assistant = PetCareAssistant()
+        if os.environ.get("GEMINI_API_KEY"):
+            assistant = PetCareAssistant()
+        else:
+            print("[DEMO MODE -- no GEMINI_API_KEY set; using scripted responses, not live Gemini]")
+            demo_client = _DemoClient([
+                "Sure! Here are some ideas for Biscuit: a walk and some brushing.",  # malformed -> triggers retry
+                json.dumps([
+                    {"title": "Take a 45-minute run", "duration_minutes": 45, "priority": "high",
+                     "frequency": "daily", "reason": "Because Golden Retrievers need consistent daily "
+                     "exercise to avoid the weight gain and joint issues they're prone to."},
+                    {"title": "Brush the coat 2-3 times this week", "duration_minutes": 10, "priority": "medium",
+                     "frequency": "weekly", "reason": "Because heavy seasonal shedding builds up fast without "
+                     "regular brushing."},
+                ]),
+            ])
+            assistant = PetCareAssistant(knowledge_base=KnowledgeBase("knowledge"), client=demo_client)
         suggestions = assistant.suggest_tasks(biscuit)
         for s in suggestions:
             rec = f" ({s.frequency})" if s.is_recurring else ""
-            print(f"  {s.title:<20} ({s.duration_minutes} min, {s.priority.name}, {s.pet_name}){rec}")
+            print(f"  {s.title:<40} ({s.duration_minutes} min, {s.priority.name}, {s.pet_name}){rec}")
     except AIAssistantError as e:
         print(f"  Skipped: {e}")
 
     # --- AI Scheduling Agent (Agentic Workflow) ---
     # Plans candidate tasks (RAG), stages them into a copy of the real
     # schedule, checks whether they actually fit the time budget, and
-    # revises anything that doesn't -- a plan/act/check/revise loop.
+    # revises anything that doesn't -- a plan/act/check/revise loop. Same
+    # [DEMO MODE] fallback as above when no API key is configured.
     print("\nAI Scheduling Agent (Agentic Workflow)")
     print("----------------------------------------")
     try:
-        agent = SchedulingAgent()
+        if os.environ.get("GEMINI_API_KEY"):
+            agent = SchedulingAgent()
+        else:
+            print("[DEMO MODE -- no GEMINI_API_KEY set; using scripted responses, not live Gemini]")
+            demo_client2 = _DemoClient([
+                json.dumps([{"title": "Take a long trail hike", "duration_minutes": 60,
+                             "priority": "medium", "frequency": ""}]),  # oversized -> triggers a revision
+                json.dumps({"title": "Take a long trail hike", "duration_minutes": 15,
+                            "priority": "medium", "frequency": ""}),
+            ])
+            demo_assistant = PetCareAssistant(knowledge_base=KnowledgeBase("knowledge"), client=demo_client2)
+            agent = SchedulingAgent(assistant=demo_assistant, client=demo_client2)
         plan = agent.plan_schedule(owner, biscuit, available_minutes=100)
         print(f"  {plan.summary()}")
-        for t in plan.accepted:
-            print(f"  accepted: {t.title} ({t.duration_minutes} min)")
-        for o in plan.revised:
-            print(f"  revised:  {o.original.title} {o.original.duration_minutes}min -> {o.task.duration_minutes}min")
-        for o in plan.dropped:
-            print(f"  dropped:  {o.task.title} ({o.reason})")
+        print("  Reasoning trace:")
+        for line in plan.trace:
+            print(f"    {line}")
     except AIAssistantError as e:
         print(f"  Skipped: {e}")
 
