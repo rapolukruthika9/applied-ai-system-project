@@ -88,17 +88,28 @@ class Chunk:
 
 
 class KnowledgeBase:
-    """Loads knowledge/*.md, splits each file into "## " sections, and
-    answers retrieval queries with simple cosine similarity over word
-    frequency vectors."""
+    """Loads two distinct data sources for retrieval:
+      - knowledge/*.md  -- prose care guidelines, split into "## " sections,
+        matched by cosine similarity over word-frequency vectors (species-level).
+      - knowledge/breed_facts.json -- structured, per-breed facts (exercise
+        minute ranges, grooming frequency, breed-specific health notes),
+        matched by exact/substring breed-name lookup.
+
+    Combining both is the RAG Enhancement stretch feature: the markdown gives
+    general species-level guidance, while the JSON gives precise, breed-
+    specific numbers the markdown alone can't (e.g. a Husky's 60-90 minute
+    exercise range vs. a Bulldog's 15-30 minute range, even though both are
+    "dogs"). See README.md "RAG Enhancement" for a before/after example."""
 
     def __init__(self, knowledge_dir: str | Path = "knowledge"):
         self.knowledge_dir = Path(knowledge_dir)
         self.chunks: list[Chunk] = []
+        self.breed_facts: dict[str, dict] = {}
         self._load()
 
     def _load(self) -> None:
         self.chunks = []
+        self.breed_facts = {}
         if not self.knowledge_dir.exists():
             logger.warning("Knowledge directory %s does not exist", self.knowledge_dir)
             return
@@ -110,6 +121,14 @@ class KnowledgeBase:
                 body = body.strip()
                 if body:
                     self.chunks.append(Chunk(source=path.name, heading=heading.strip(), text=body))
+
+        facts_path = self.knowledge_dir / "breed_facts.json"
+        if facts_path.exists():
+            try:
+                self.breed_facts = {k.lower(): v for k, v in json.loads(facts_path.read_text(encoding="utf-8")).items()}
+            except (json.JSONDecodeError, AttributeError) as e:
+                logger.warning("Could not load %s: %s", facts_path, e)
+                self.breed_facts = {}
 
     @staticmethod
     def _cosine_similarity(a: Counter, b: Counter) -> float:
@@ -154,12 +173,42 @@ class KnowledgeBase:
             results += general[: top_k - len(results)]
         return results
 
+    def retrieve_breed_facts(self, pet: Pet) -> dict | None:
+        """Look up structured facts for this pet's breed: exact match first,
+        then substring match (so "Golden Retriever Mix" still matches
+        "golden retriever"). Returns None if the breed isn't in the JSON
+        data source -- callers should fall back to the markdown guidelines
+        alone in that case. This is the second data source in the RAG
+        Enhancement: precise numbers a bag-of-words match over prose can't
+        reliably surface."""
+        breed = pet.breed.strip().lower()
+        if not breed:
+            return None
+        if breed in self.breed_facts:
+            return self.breed_facts[breed]
+        for known_breed, facts in self.breed_facts.items():
+            if known_breed in breed or breed in known_breed:
+                return facts
+        return None
+
 
 # ---------------------------------------------------------------------------
 # Generation: Gemini call + strict validation + one self-correcting retry
+#
+# Two prompt styles are defined below (Fine-Tuning/Specialization stretch):
+#   BASELINE_INSTRUCTIONS   -- a plain, unconstrained instruction (what you'd
+#                               write with no specialization effort)
+#   SPECIALIZED_INSTRUCTIONS -- the same task, but with few-shot examples that
+#                               constrain tone and format: every title starts
+#                               with an action verb, every "reason" starts
+#                               with "Because" and speaks directly to the
+#                               owner. suggest_tasks() uses the specialized
+#                               version by default. See specialization_demo.py
+#                               and README.md "Fine-Tuning/Specialization" for
+#                               a measured before/after comparison.
 # ---------------------------------------------------------------------------
 
-SYSTEM_INSTRUCTIONS = """You are a pet care planning assistant embedded inside the PawPal+ app.
+BASELINE_INSTRUCTIONS = """You are a pet care planning assistant embedded inside the PawPal+ app.
 Given care guidelines (retrieved from a knowledge base) and information about one specific pet,
 suggest 2 to 4 concrete care tasks for that pet.
 
@@ -178,12 +227,43 @@ sick or injured animal. If the pet's info suggests a health concern, keep the su
 (e.g. "vet checkup") rather than prescriptive.
 """
 
+SPECIALIZED_INSTRUCTIONS = (
+    BASELINE_INSTRUCTIONS
+    + """
+STYLE (follow exactly -- this is what distinguishes PawPal+'s voice from a generic assistant):
+  - "title" always starts with an action verb in imperative form (e.g. "Take", "Brush", "Practice",
+    "Schedule", "Play", "Check") -- never a bare noun phrase like "Walk" or "Grooming session".
+  - "reason" always starts with the word "Because" and speaks directly to the owner in a warm,
+    encouraging tone -- never a detached clinical fragment.
 
-def _build_prompt(pet: Pet, chunks: list[Chunk]) -> str:
+Few-shot examples of the required style:
+  BAD:  {"title": "Walk", "reason": "Exercise is important for dogs."}
+  GOOD: {"title": "Take a brisk 30-minute walk", "reason": "Because high-energy breeds like this one
+         settle in better for the rest of the day after a real chance to burn off energy."}
+
+  BAD:  {"title": "Grooming", "reason": "Prevents mats."}
+  GOOD: {"title": "Brush through the coat, focusing on the belly and behind the ears", "reason":
+         "Because long-haired cats mat quickly in those spots, and catching it early means no
+         painful de-matting later."}
+"""
+)
+
+
+def _build_prompt(pet: Pet, chunks: list[Chunk], breed_facts: dict | None = None, style: str = "specialized") -> str:
+    instructions = SPECIALIZED_INSTRUCTIONS if style == "specialized" else BASELINE_INSTRUCTIONS
     context = "\n\n".join(f"[{c.source} / {c.heading}]\n{c.text}" for c in chunks)
+    facts_section = ""
+    if breed_facts:
+        facts_section = (
+            f"\n\n--- Breed-specific facts for {pet.breed} ---\n"
+            f"energy level: {breed_facts.get('energy_level', 'unknown')}\n"
+            f"typical daily exercise: {breed_facts.get('typical_daily_exercise_minutes', 'unknown')} minutes\n"
+            f"grooming frequency: {breed_facts.get('grooming_frequency', 'unknown')}\n"
+            f"notes: {breed_facts.get('notes', '')}\n"
+        )
     return (
-        f"{SYSTEM_INSTRUCTIONS}\n\n"
-        f"--- Retrieved guidelines ---\n{context}\n\n"
+        f"{instructions}\n\n"
+        f"--- Retrieved guidelines ---\n{context}{facts_section}\n\n"
         f"--- Pet ---\n"
         f"name: {pet.name}\nspecies: {pet.species}\nbreed: {pet.breed}\nage: {pet.age}\n"
         f"existing tasks: {[t.title for t in pet.tasks] or 'none'}\n"
@@ -280,20 +360,27 @@ class PetCareAssistant:
             self._client = GeminiClient()
         return self._client
 
-    def suggest_tasks(self, pet: Pet, top_k_chunks: int = 4) -> list[Task]:
+    def suggest_tasks(self, pet: Pet, top_k_chunks: int = 4, style: str = "specialized") -> list[Task]:
         """Retrieve guidelines for this pet, ask Gemini for suggestions
         grounded in them, validate, and return real Task objects (not yet
-        added to the scheduler -- the caller decides what to keep)."""
+        added to the scheduler -- the caller decides what to keep).
+
+        `style` selects the prompt variant: "specialized" (default) uses
+        few-shot examples that constrain tone/format (see
+        SPECIALIZED_INSTRUCTIONS); "baseline" uses the plain, unconstrained
+        instructions. Exposed mainly for specialization_demo.py's before/
+        after comparison -- normal callers should leave this as default."""
         chunks = self.kb.retrieve_for_pet(pet, top_k=top_k_chunks)
+        breed_facts = self.kb.retrieve_breed_facts(pet)
         logger.info(
-            "Retrieval for pet=%s species=%s -> %d chunk(s): %s",
-            pet.name, pet.species, len(chunks), [c.heading for c in chunks],
+            "Retrieval for pet=%s species=%s -> %d chunk(s), breed_facts=%s: %s",
+            pet.name, pet.species, len(chunks), bool(breed_facts), [c.heading for c in chunks],
         )
         if not chunks:
             logger.warning("No knowledge chunks found for pet=%s; proceeding with empty context", pet.name)
 
         client = self._get_client()
-        prompt = _build_prompt(pet, chunks)
+        prompt = _build_prompt(pet, chunks, breed_facts=breed_facts, style=style)
         error_feedback = ""
 
         for attempt in range(1, MAX_GENERATION_ATTEMPTS + 1):

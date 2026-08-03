@@ -119,3 +119,39 @@ def test_summary_mentions_every_accepted_revised_and_dropped_task(owner_with_bus
 def test_empty_summary_when_no_candidates():
     result = AgentPlanResult()
     assert result.summary() == "No candidate tasks to plan."
+
+
+# ---------------------------------------------------------------------------
+# Agentic Enhancement: structured multi-step reasoning trace
+# ---------------------------------------------------------------------------
+
+def test_trace_records_plan_act_check_and_final_steps(owner_with_busy_day):
+    owner, biscuit = owner_with_busy_day
+    good = json.dumps([{"title": "Quick play", "duration_minutes": 10, "priority": "low", "frequency": ""}])
+    assistant, fake = _assistant_with([good])
+    agent = SchedulingAgent(assistant=assistant, client=fake)
+
+    result = agent.plan_schedule(owner, biscuit, available_minutes=100)
+    transcript = result.trace_transcript()
+
+    assert "PLAN:" in transcript
+    assert "ACT (iteration 1)" in transcript
+    assert "CHECK (iteration 1)" in transcript
+    assert "FINAL:" in transcript
+    assert "ACCEPT" in transcript
+
+
+def test_trace_records_revise_step_when_a_candidate_does_not_fit(owner_with_busy_day):
+    owner, biscuit = owner_with_busy_day
+    rag_response = json.dumps([{"title": "Long hike", "duration_minutes": 60, "priority": "medium", "frequency": ""}])
+    revise_response = json.dumps({"title": "Long hike", "duration_minutes": 15, "priority": "medium", "frequency": ""})
+    assistant, fake = _assistant_with([rag_response, revise_response])
+    agent = SchedulingAgent(assistant=assistant, client=fake)
+
+    result = agent.plan_schedule(owner, biscuit, available_minutes=100)
+    transcript = result.trace_transcript()
+
+    assert "did NOT fit" in transcript
+    assert "REVISE:" in transcript
+    assert "ACT (iteration 2)" in transcript
+    assert "now fits" in transcript

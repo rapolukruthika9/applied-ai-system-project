@@ -68,15 +68,57 @@ than expected once actually running Streamlit? -->
 
 > Compare two different prompts (or two different models) on the same task.
 
-| | Option A | Option B |
+This doubles as the documentation for the **Fine-Tuning/Specialization** stretch feature: rather
+than fine-tuning a model (no training infra available while building this), PawPal+ specializes
+Gemini's behavior with a few-shot prompt. `specialization_demo.py` measures the difference; run it
+with `python specialization_demo.py` to regenerate `SPECIALIZATION.md`.
+
+| | Option A: Baseline | Option B: Specialized (few-shot) |
 |-|----------|----------|
-| **Model / tool used** | | |
-| **Prompt** | | |
-| **Response summary** | | |
-| **What was useful** | | |
-| **Problems noticed** | | |
-| **Decision** | | |
+| **Model / tool used** | Gemini (`ai_assistant.BASELINE_INSTRUCTIONS`) | Gemini (`ai_assistant.SPECIALIZED_INSTRUCTIONS`) |
+| **Prompt** | Plain task instructions: return a JSON array of `{title, duration_minutes, priority, frequency, reason}` -- no style guidance beyond the schema. | The same instructions, plus a `STYLE` block and two few-shot BAD/GOOD examples requiring every `title` to start with an imperative action verb and every `reason` to start with "Because" and speak directly to the owner. |
+| **Response summary** | Generic phrasing is schema-valid but stylistically inconsistent: bare-noun titles ("Walk", "Grooming"), clinical/detached reasons ("Exercise is important for dogs."). | Titles read as direct instructions ("Take a brisk 30-minute walk"); reasons read as a warm, owner-facing explanation ("Because high-energy breeds like this one settle in better..."). |
+| **What was useful** | Simpler, slightly shorter prompt -- fine if style doesn't matter for a given use case. | Consistent voice across suggestions makes the UI feel like one coherent assistant rather than a raw schema dump; measurably checkable via `specialization_demo.py`. |
+| **Problems noticed** | Nothing broken, but output style is unpredictable run-to-run since nothing constrains it. | Longer prompt (more tokens per call); the two few-shot examples add a small fixed cost to every request. |
+| **Decision** | Kept as an opt-in `style="baseline"` parameter on `suggest_tasks()`, mainly for this comparison. | Made the default (`style="specialized"`) for real use in `app.py`/`main.py`. |
 
-**Which approach did you use in your final implementation and why?**
+**Which approach did you use in your final implementation and why?** Specialized (few-shot). The
+measured compliance difference on a representative example was stark: baseline scored 33% on
+title-verb compliance and 0% on reason-format compliance, vs. 100%/100% for the specialized prompt
+(see `SPECIALIZATION.md`). The extra prompt tokens are a small, fixed cost for a consistently
+better owner-facing experience.
 
-<!-- Your conclusion -->
+---
+
+## Agentic Workflow Enhancement (Stretch)
+
+`AgentPlanResult` now carries a structured `trace: list[str]` populated at every PLAN/ACT/CHECK/
+REVISE/FINAL step of `SchedulingAgent.plan_schedule()` (see `agentic_planner.py`), not just the
+existing accepted/revised/dropped summary. `agent_trace_demo.py` runs a deliberately layered
+scenario -- one candidate that fits immediately, one that needs a revision -- so the trace exercises
+every step type, and saves the full transcript to the committed file
+[`agentic_reasoning_trace.md`](agentic_reasoning_trace.md). The same trace, embedded directly here:
+
+```
+1. PLAN: requested RAG suggestions for Biscuit -> received 2 candidate(s): ['Quick play session', 'Long trail hike']
+2. ACT (iteration 1): staged 2 candidate(s) into a copy of Biscuit's real schedule (existing tasks + candidates), ran build_daily_schedule(100) and detect_conflicts() against the copy.
+3. CHECK (iteration 1): 1/2 candidate(s) made it into the built schedule.
+4.   -> ACCEPT 'Quick play session': fits as suggested, no revision needed.
+5.   -> 'Long trail hike' did NOT fit: did not fit within the 100-minute daily time budget.
+6.   REVISE: asked Gemini to fix 'Long trail hike' (did not fit within the 100-minute daily time budget) -> got 'Long trail hike', 8min, medium priority. Will re-check next iteration.
+7. ACT (iteration 2): staged 1 candidate(s) into a copy of Biscuit's real schedule (existing tasks + candidates), ran build_daily_schedule(100) and detect_conflicts() against the copy.
+8. CHECK (iteration 2): 1/1 candidate(s) made it into the built schedule.
+9.   -> ACCEPT (after revision) 'Long trail hike': 60min -> 8min now fits.
+10. FINAL: accepted=1, revised=1, dropped=0, in 2 iteration(s).
+```
+
+Run `python agent_trace_demo.py` to regenerate this trace yourself.
+
+---
+
+## Test Harness / Evaluation Script (Stretch)
+
+`eval_reliability.py` (built for the required Phase 4 reliability testing) also satisfies this
+stretch feature: it runs the AI pipeline on 9 predefined inputs and prints a structured pass/fail
+summary (`EVALUATION.md`). No additional work was needed here -- see `EVALUATION.md` and the
+"Reliability and Evaluation" section of `README.md`.

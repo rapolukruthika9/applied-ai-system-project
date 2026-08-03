@@ -68,6 +68,7 @@ class AgentPlanResult:
     revised: list[AgentOutcome] = field(default_factory=list)
     dropped: list[AgentOutcome] = field(default_factory=list)
     iterations_used: int = 0
+    trace: list[str] = field(default_factory=list)  # step-by-step reasoning trace (Agentic Enhancement)
 
     def summary(self) -> str:
         lines = []
@@ -83,6 +84,11 @@ class AgentPlanResult:
             for o in self.dropped:
                 lines.append(f"Dropped '{o.task.title}': {o.reason}.")
         return " ".join(lines) if lines else "No candidate tasks to plan."
+
+    def trace_transcript(self) -> str:
+        """Render the step-by-step reasoning trace as a numbered, readable
+        transcript -- see agent_trace_demo.py for a saved, committed example."""
+        return "\n".join(f"{i}. {line}" for i, line in enumerate(self.trace, start=1))
 
 
 _REVISE_INSTRUCTIONS = """You are revising ONE pet-care task that didn't fit into the owner's
@@ -130,6 +136,10 @@ class SchedulingAgent:
         logger.info("Agent PLAN for pet=%s: %d candidate(s) from RAG", pet.name, len(candidates))
 
         result = AgentPlanResult()
+        result.trace.append(
+            f"PLAN: requested RAG suggestions for {pet.name} -> received {len(candidates)} "
+            f"candidate(s): {[c.title for c in candidates]}"
+        )
         pending: list[tuple[Task, Task | None]] = [(c, None) for c in candidates]  # (current, original)
 
         for iteration in range(1, MAX_AGENT_ITERATIONS + 1):
@@ -149,9 +159,19 @@ class SchedulingAgent:
             conflicted_ids = {id(a) for a, b in conflicts} | {id(b) for a, b in conflicts}
             scheduled_ids = {id(t) for t in built_schedule}
 
+            n_fit = sum(1 for c, _ in pending if id(c) in scheduled_ids)
             logger.info(
                 "Agent ACT/CHECK iteration %d for pet=%s: %d/%d candidate(s) fit the schedule",
-                iteration, pet.name, sum(1 for c, _ in pending if id(c) in scheduled_ids), len(pending),
+                iteration, pet.name, n_fit, len(pending),
+            )
+            result.trace.append(
+                f"ACT (iteration {iteration}): staged {len(pending)} candidate(s) into a copy of "
+                f"{pet.name}'s real schedule (existing tasks + candidates), ran "
+                f"build_daily_schedule({available_minutes}) and detect_conflicts() against the copy."
+            )
+            result.trace.append(
+                f"CHECK (iteration {iteration}): {n_fit}/{len(pending)} candidate(s) made it into "
+                f"the built schedule."
             )
 
             still_pending: list[tuple[Task, Task | None]] = []
@@ -159,12 +179,17 @@ class SchedulingAgent:
                 if id(current) in scheduled_ids:
                     if original is None:
                         result.accepted.append(current)
+                        result.trace.append(f"  -> ACCEPT '{current.title}': fits as suggested, no revision needed.")
                     else:
                         result.revised.append(AgentOutcome(
                             task=current, status="revised",
                             reason=f"shortened to fit the {available_minutes}-minute budget",
                             original=original,
                         ))
+                        result.trace.append(
+                            f"  -> ACCEPT (after revision) '{current.title}': "
+                            f"{original.duration_minutes}min -> {current.duration_minutes}min now fits."
+                        )
                     continue
 
                 # CHECK: figure out *why* it didn't make it into the schedule.
@@ -172,6 +197,7 @@ class SchedulingAgent:
                     reason = "conflicts with another task at the same preferred time"
                 else:
                     reason = f"did not fit within the {available_minutes}-minute daily time budget"
+                result.trace.append(f"  -> '{current.title}' did NOT fit: {reason}.")
 
                 if iteration < MAX_AGENT_ITERATIONS:
                     # REVISE: ask the model to fix just this task, then re-check next loop.
@@ -183,11 +209,18 @@ class SchedulingAgent:
                             pet.name, current.title, current.duration_minutes,
                             revised_task.title, revised_task.duration_minutes, reason,
                         )
+                        result.trace.append(
+                            f"  REVISE: asked Gemini to fix '{current.title}' ({reason}) -> "
+                            f"got '{revised_task.title}', {revised_task.duration_minutes}min, "
+                            f"{revised_task.priority.name.lower()} priority. Will re-check next iteration."
+                        )
                         still_pending.append((revised_task, original or current))
                     except (AIAssistantError, ValueError, json.JSONDecodeError) as e:
                         logger.warning("Agent REVISE failed for '%s': %s -- dropping instead", current.title, e)
+                        result.trace.append(f"  REVISE failed for '{current.title}' ({e}) -> dropping instead.")
                         result.dropped.append(AgentOutcome(task=current, status="dropped", reason=reason))
                 else:
+                    result.trace.append(f"  -> DROP '{current.title}': iterations exhausted ({reason}).")
                     result.dropped.append(AgentOutcome(task=current, status="dropped", reason=reason))
 
             pending = still_pending
@@ -195,5 +228,9 @@ class SchedulingAgent:
         logger.info(
             "Agent FINAL for pet=%s: accepted=%d revised=%d dropped=%d (in %d iteration(s))",
             pet.name, len(result.accepted), len(result.revised), len(result.dropped), result.iterations_used,
+        )
+        result.trace.append(
+            f"FINAL: accepted={len(result.accepted)}, revised={len(result.revised)}, "
+            f"dropped={len(result.dropped)}, in {result.iterations_used} iteration(s)."
         )
         return result

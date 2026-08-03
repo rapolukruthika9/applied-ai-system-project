@@ -226,6 +226,41 @@ which was a useful lesson in separating "is the output well-formed" from "is the
 > one flawed AI suggestion, and this system's limitations — is in
 > [`model_card.md`](model_card.md), not here.
 
+## Stretch Features
+
+All four optional stretch features from the assignment were completed:
+
+**RAG Enhancement (+2)** — `KnowledgeBase` now retrieves from two structurally different data
+sources: the original `knowledge/*.md` prose guidelines (species-level, matched by word-overlap),
+and a new `knowledge/breed_facts.json` (breed-level, matched by exact/substring breed name) with
+precise numbers the prose alone can't give. Before/after example for a Husky:
+
+- **Before** (markdown only): the model only sees generic species-level prose --
+  *"High-energy working and herding breeds... often need 60-90+ minutes of vigorous activity daily
+  or they develop destructive habits."*
+- **After** (markdown + `breed_facts.json`): the prompt also gets a precise, structured block --
+  `energy level: very high`, `typical daily exercise: [60, 90] minutes`,
+  `notes: Bred for endurance; prone to escaping/digging and vocalizing without enough activity`.
+  A Bulldog, by contrast, gets `typical daily exercise: [15, 30] minutes` and a heat-sensitivity
+  note -- something the shared "dog" markdown chunk alone can't distinguish between two very
+  different breeds. Verified in `tests/test_ai_assistant.py`
+  (`test_prompt_includes_breed_facts_section_when_available`, `test_retrieve_breed_facts_*`).
+
+**Agentic Workflow Enhancement (+2)** — `AgentPlanResult` now carries a structured, step-by-step
+`trace` (PLAN/ACT/CHECK/REVISE/FINAL) in addition to the existing accepted/revised/dropped summary.
+`agent_trace_demo.py` runs a layered scenario and saves the full transcript to the committed
+[`agentic_reasoning_trace.md`](agentic_reasoning_trace.md), also embedded in `ai_interactions.md`.
+
+**Fine-Tuning/Specialization (+2)** — Gemini's behavior is specialized with a few-shot prompt
+(`SPECIALIZED_INSTRUCTIONS` in `ai_assistant.py`, on by default) that constrains title/reason style.
+`specialization_demo.py` measures the difference against an unconstrained baseline: 100% style
+compliance vs. 33%/0% for the baseline, on a representative example -- see `SPECIALIZATION.md` and
+the Prompt Comparison table in `ai_interactions.md`.
+
+**Test Harness or Evaluation Script (+2)** — already satisfied by `eval_reliability.py` from the
+required Phase 4 work (9 predefined scenarios, structured pass/fail report in `EVALUATION.md`); no
+additional build needed for this one.
+
 ## Features
 
 - **Pet & owner management** — add multiple pets per owner, each tracking its own care tasks
@@ -255,7 +290,11 @@ agentic_planner.py      # SchedulingAgent (agentic plan/act/check/revise layer)
 eval_reliability.py     # Standalone reliability evaluation harness (Phase 4)
 EVALUATION.md            # Generated report from eval_reliability.py
 model_card.md            # Responsible-AI reflection (Phase 5)
-knowledge/               # Care-guideline markdown files (retrieval source)
+specialization_demo.py  # Fine-Tuning/Specialization stretch demo
+SPECIALIZATION.md         # Generated report from specialization_demo.py
+agent_trace_demo.py     # Agentic Enhancement stretch demo
+agentic_reasoning_trace.md  # Generated trace from agent_trace_demo.py
+knowledge/               # Care-guideline markdown + breed_facts.json (retrieval sources)
 logs/                    # ai_interactions.log written at runtime
 tests/                   # pytest suite (scheduler + both AI layers, fully offline)
 diagrams/                # system_architecture.mmd, uml.mmd (draft), uml_final.mmd (as-built)

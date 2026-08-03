@@ -65,8 +65,10 @@ classDiagram
     class KnowledgeBase {
         +Path knowledge_dir
         +list~Chunk~ chunks
+        +dict breed_facts
         +retrieve(query, top_k) list~Chunk~
         +retrieve_for_pet(pet, top_k) list~Chunk~
+        +retrieve_breed_facts(pet) dict
     }
 
     class GeminiClient {
@@ -99,7 +101,9 @@ classDiagram
         +list~AgentOutcome~ revised
         +list~AgentOutcome~ dropped
         +int iterations_used
+        +list~str~ trace
         +summary() str
+        +trace_transcript() str
     }
 
     class SchedulingAgent {

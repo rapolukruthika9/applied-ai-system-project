@@ -1,0 +1,50 @@
+{
+  "golden retriever": {
+    "energy_level": "high",
+    "typical_daily_exercise_minutes": [45, 75],
+    "grooming_frequency": "2-3x/week (heavy seasonal shedding)",
+    "notes": "Prone to hip dysplasia and weight gain -- keep exercise consistent rather than sporadic; food-motivated, so portion control matters."
+  },
+  "labrador retriever": {
+    "energy_level": "high",
+    "typical_daily_exercise_minutes": [45, 75],
+    "grooming_frequency": "weekly (heavy seasonal shedding)",
+    "notes": "Prone to obesity and joint issues -- prioritize consistent daily exercise over occasional long sessions."
+  },
+  "husky": {
+    "energy_level": "very high",
+    "typical_daily_exercise_minutes": [60, 90],
+    "grooming_frequency": "2x/week (major seasonal blow-out twice a year)",
+    "notes": "Bred for endurance; prone to escaping/digging and vocalizing without enough activity and mental stimulation."
+  },
+  "bulldog": {
+    "energy_level": "low",
+    "typical_daily_exercise_minutes": [15, 30],
+    "grooming_frequency": "weekly, plus regular skin-fold cleaning",
+    "notes": "Brachycephalic -- avoid exercise in heat or humidity; short, gentle walks only."
+  },
+  "poodle": {
+    "energy_level": "high",
+    "typical_daily_exercise_minutes": [30, 60],
+    "grooming_frequency": "every 4-6 weeks professional grooming, brushing 2-3x/week between",
+    "notes": "Very food- and puzzle-motivated -- benefits from training/enrichment games as part of daily activity."
+  },
+  "persian": {
+    "energy_level": "low",
+    "typical_daily_exercise_minutes": [10, 20],
+    "grooming_frequency": "daily brushing required",
+    "notes": "Brachycephalic -- prone to breathing and eye issues in heat; grooming is not optional, mats can become painful quickly."
+  },
+  "siamese": {
+    "energy_level": "high",
+    "typical_daily_exercise_minutes": [20, 30],
+    "grooming_frequency": "weekly (short coat)",
+    "notes": "Vocal and social -- benefits from more interactive play than an average cat to prevent boredom-driven behavior."
+  },
+  "maine coon": {
+    "energy_level": "medium",
+    "typical_daily_exercise_minutes": [15, 25],
+    "grooming_frequency": "2-3x/week",
+    "notes": "Large breed -- monitor weight closely, prone to hip dysplasia and hypertrophic cardiomyopathy; ask a vet about screening."
+  }
+}
