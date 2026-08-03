@@ -1,207 +1,236 @@
-# PawPal+ (Final Project)
+# PawPal+ — an AI-augmented pet care scheduler
 
-**PawPal+** is a Streamlit app that helps a pet owner plan care tasks for their pets. The final
-project adds two integrated AI features: a retrieval-augmented assistant that suggests new care
-tasks, and an agentic planner that stages, checks, and revises those suggestions against the
-owner's real schedule before anything is added.
+## Title and Summary
 
-## Scenario
+**PawPal+** is a Streamlit app that helps a pet owner plan daily care for their pets, and then uses
+two integrated AI features to make that planning smarter: a retrieval-augmented assistant that
+suggests new, guideline-grounded care tasks, and an agentic planner that checks those suggestions
+against the owner's *actual* schedule and revises anything that doesn't realistically fit.
 
-A busy pet owner needs help staying consistent with pet care. PawPal+ helps them:
+It matters because "add an AI feature" is easy to do badly — a chatbot bolted onto the side of an
+app that prints suggestions nobody acts on. PawPal+ instead treats the AI output as first-class data:
+suggestions come back as real `Task` objects that flow through the same sorting, conflict-detection,
+and recurrence logic as anything the owner types in by hand, and a second AI layer actually verifies
+those suggestions against the owner's real time budget before they're ever shown as final.
 
-- Track pet care tasks (walks, feeding, meds, enrichment, grooming, etc.)
-- Consider constraints (time available, priority, owner preferences)
-- Produce a daily plan and explain why it chose that plan
-- Get AI-suggested care tasks for a specific pet, grounded in real care guidelines rather than
-  generic chatbot knowledge
-- Have an AI agent automatically check whether those suggestions actually fit today's schedule, and
-  revise the ones that don't
+## Original Project (Modules 1–3)
 
-## Setup
+This final project builds on **PawPal+ from Modules 1–3**, a Streamlit pet-care planning app built
+around four core classes — `Owner`, `Pet`, `Task`, and `Scheduler`. The original goal was to let an
+owner track pets and care tasks, and have the `Scheduler` sort tasks by time or priority, filter them
+by pet or completion status, flag time-overlap conflicts, and greedily build a daily schedule that
+fits a given time budget — with recurring tasks (daily/weekly) automatically re-creating their next
+occurrence when marked complete. All of that scheduling logic is unchanged here; the AI layers in
+this final project sit on top of it rather than replacing it.
+
+## Architecture Overview
+
+The full system diagram is in [`diagrams/system_architecture.mmd`](diagrams/system_architecture.mmd)
+(Mermaid source — view it in VS Code with a Mermaid extension, or paste it into
+https://mermaid.live). A class-level diagram is in
+[`diagrams/uml_final.mmd`](diagrams/uml_final.mmd).
+
+In short, a request flows through four stages:
+
+1. **Retriever + Generator + Validator (`ai_assistant.py`)** — `KnowledgeBase` retrieves the most
+   relevant care-guideline chunks for a pet using cosine similarity over word-frequency vectors
+   (no embedding API needed). Those chunks ground a prompt sent to Gemini. The raw response is
+   parsed and validated against the `Task` schema; invalid output triggers one self-correcting retry
+   before the layer gives up.
+2. **Agent (`agentic_planner.py`)** — takes the validated candidates from step 1 and runs a real
+   **plan → act → check → revise** loop: it stages the candidates into a deep-copied version of the
+   owner's actual schedule, runs the real `Scheduler.build_daily_schedule()` /
+   `detect_conflicts()` against that staged copy, and if a candidate doesn't actually fit, asks
+   Gemini to revise just that task and re-checks — up to two iterations before dropping it with a
+   reason.
+3. **Human checkpoint** — nothing from either AI layer is added to the real schedule automatically.
+   The owner reviews suggestions in the UI (accept/uncheck each RAG suggestion, or review the
+   agent's accepted/revised/dropped report) and explicitly clicks "Apply."
+4. **Offline evaluator (`tests/`)** — both AI layers are exercised by `pytest` against a
+   `FakeGeminiClient` that scripts model responses, so the retrieval logic, schema validation, retry
+   guardrail, and the agent's staging/checking/revision loop are all verified without needing a live
+   API key or network access.
+
+Every attempt at every stage — retrieval, validation, check, revision — is logged to
+`logs/ai_interactions.log`.
+
+## Setup Instructions
 
 ```bash
+git clone <your-repo-url>
+cd pawpal-final
 python -m venv .venv
-source .venv/bin/activate  # Windows: .venv\Scripts\activate
+source .venv/bin/activate       # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-### Enabling the AI Care Assistant (optional but recommended)
-
-The scheduler itself works with no setup. The AI suggestions feature needs a free Gemini API key:
+**Enable the AI features (optional but recommended):** the scheduler itself needs no setup. The two
+AI features need a free Gemini API key:
 
 1. Get a free key at https://aistudio.google.com/apikey
 2. Copy `.env.example` to `.env`
-3. Put your key in `.env`:
-   ```
-   GEMINI_API_KEY=your_key_here
-   ```
+3. Add your key: `GEMINI_API_KEY=your_key_here`
 
-If `GEMINI_API_KEY` isn't set, the rest of the app still runs normally — the AI section just shows a
-clear error message instead of crashing (see **Guardrails** below), and `main.py`'s AI demo step
-prints "Skipped" instead of failing.
+Without a key, everything else still runs — the AI sections show a clear error message instead of
+crashing, and `main.py`'s AI demo steps print "Skipped" instead of failing.
 
-### Running it
+**Run it:**
 
 ```bash
 streamlit run app.py     # interactive UI
-python main.py           # CLI demo (including an AI suggestion step)
-pytest                   # full test suite, incl. AI logic -- no API key needed
+python main.py           # CLI demo (scheduler + both AI features)
+pytest                   # full test suite -- no API key or network needed
 ```
 
-## AI Care Assistant (Retrieval-Augmented Generation)
+## Sample Interactions
 
-This is the project's core AI feature. It's implemented in `ai_assistant.py` and is wired directly
-into the main application: suggestions come back as real `Task` objects the owner can add straight
-into their actual schedule, not text printed off to the side.
+The three examples below were produced by actually running this repo's code — retrieval is real
+local logic with no external dependency, and the model responses are scripted through the same
+`FakeGeminiClient` the test suite uses (so these are exactly what the code does with a given model
+response, not a hand-written description of it). Run `python main.py` with a real `GEMINI_API_KEY`
+to see live Gemini output in the same shape.
 
-**How it works:**
+**1. RAG suggestion — succeeds on the first attempt**
 
-1. **Retrieve** -- `KnowledgeBase` loads `knowledge/*.md` (curated care guidelines by species: dog,
-   cat, and a general fallback), splits each file into `##`-headed sections, and scores them against
-   the selected pet (species/breed/age) using cosine similarity over word-frequency vectors. This is
-   a deliberately transparent, dependency-free retriever -- no embedding API call needed to explain
-   what it's doing, and it's fully testable offline.
-2. **Augment + Generate** -- the retrieved chunks are inserted into a prompt along with the pet's
-   info, and sent to Gemini (`gemini-2.0-flash`) asking for 2-4 concrete task suggestions **grounded
-   in the retrieved guidelines**.
-3. **Validate (guardrail)** -- the model's raw output is never trusted directly. It's parsed as JSON
-   and checked field-by-field against the `Task` schema (title, duration 1-240 min, valid priority,
-   valid frequency). If it fails, the assistant retries **once**, feeding the specific validation
-   error back into the prompt so the model can self-correct -- a lightweight "check its own work" loop.
-   If it still fails, a clear `AIAssistantError` is raised instead of returning garbage.
-4. **Integrate** -- in the Streamlit app, the owner picks which suggestions to keep and adds them
-   directly to the real `Scheduler`, so accepted suggestions flow through the same sorting, conflict
-   detection, and recurrence logic as any manually-entered task.
+Input: pet = Biscuit (dog, Husky, age 2)
 
-**Guardrails and logging:**
-- Every retrieval + generation attempt (chunks retrieved, attempt number, validation result, errors)
-  is logged to `logs/ai_interactions.log` with timestamps.
-- API/network failures are caught and surfaced as a readable `AIAssistantError`, never a crash.
-- Missing API key or missing `google-generativeai` package produce a specific, actionable error
-  message rather than a stack trace.
-- `tests/test_ai_assistant.py` tests retrieval and the validation/retry guardrail against a
-  `FakeGeminiClient` -- no network access or API key required to run the test suite.
+```
+Retrieved chunks: dog_care.md/"Enrichment and mental stimulation",
+                   dog_care.md/"Exercise by age",
+                   dog_care.md/"Feeding",
+                   dog_care.md/"Exercise by breed size and energy"
 
-## AI Scheduling Agent (Agentic Workflow)
-
-This is the second AI feature, in `agentic_planner.py`. It's a genuine **plan -> act -> check ->
-revise** loop, distinct from the RAG layer's schema-validation retry (which only checks that the
-model's JSON is well-formed -- not whether the suggestion actually makes sense in the owner's real
-day).
-
-**How it works:**
-
-1. **Plan** -- calls `PetCareAssistant.suggest_tasks()` (the RAG layer) to get candidate tasks for
-   a pet.
-2. **Act** -- stages a *deep copy* of the owner's real data (never touches the real schedule), adds
-   the candidates to it, and runs the actual `Scheduler.build_daily_schedule()` and
-   `detect_conflicts()` against that staged copy.
-3. **Check** -- for each candidate, did it actually make it into the built schedule? If not, is
-   that because it didn't fit the time budget, or because it conflicts with another task?
-4. **Revise** -- for anything that failed, asks Gemini to fix just that one task (shorter duration
-   or different priority) given the specific reason it failed, then loops back to Act/Check. Runs
-   for up to 2 iterations total.
-5. Returns an `AgentPlanResult`: which tasks were **accepted** as-is, which were **revised** (with
-   before/after and why), and which were **dropped** (with why) -- plus a plain-language summary.
-   Nothing is added to the real schedule until the owner clicks "Apply" in the UI (or the caller
-   explicitly adds `result.accepted` / the revised tasks in `result.revised`).
-
-**Guardrails and logging:** every Plan/Act/Check/Revise step is logged to the same
-`logs/ai_interactions.log`, revision failures (bad JSON, still-invalid output) are caught and the
-task is dropped with a reason instead of crashing, and the agent never mutates the real
-`Owner`/`Scheduler` -- everything happens on a `copy.deepcopy()`'d staging copy until the caller
-applies the result.
-
-`tests/test_agentic_planner.py` covers: a candidate that fits immediately (no revision needed), one
-that's revised once and then fits, one that's still too big after revision and gets dropped, and a
-check that the real owner's data is never mutated during planning -- all against a
-`FakeGeminiClient`, no network or API key required.
-
-## Testing PawPal+
-
-```bash
-pytest              # full suite
-pytest --cov        # with coverage
+Output:
+  -> Morning run           | 45 min | HIGH   | recurring=True (daily)
+  -> Puzzle feeder session | 10 min | MEDIUM | recurring=True (daily)
 ```
 
-**`tests/test_pawpal.py`** -- the original scheduler behaviors:
-- Basic behaviors (marking a task complete, task counts)
-- Sorting correctness (`sort_by_time`, unscheduled tasks last, empty list)
-- Conflict detection (overlaps flagged, back-to-back tasks not flagged, zero-task case)
-- Recurrence (daily -> +1 day, weekly -> +7 days, one-off -> no follow-up)
-- Filtering (by pet, by completion status)
-- Validation (`ValueError` for an unknown pet)
+**2. RAG suggestion — the model returns prose instead of JSON, guardrail retries and recovers**
 
-**`tests/test_ai_assistant.py`** -- the RAG layer, fully offline:
-- Retrieval loads chunks and prefers a pet's own species file, with a general fallback for
-  unrecognized species
-- Validation accepts well-formed output and rejects invalid JSON, missing fields, out-of-range
-  durations, and bad priority/frequency values
-- End-to-end suggestion flow against a `FakeGeminiClient`: succeeds on a good response, retries once
-  and recovers from a bad response, and raises `AIAssistantError` after exhausting retries
+Input: pet = Whiskers (cat, Persian, age 11)
 
-**`tests/test_agentic_planner.py`** -- the agentic layer, also fully offline:
-- A candidate that fits the schedule immediately is accepted with no revision call
-- An oversized candidate gets revised once and then fits (checks both the revision and that only
-  one extra API call was made)
-- A candidate that's still too big after revision is dropped with a stated reason
-- The real `Owner`/`Pet` data is never mutated during planning (staging only)
-- The plan's `summary()` mentions every accepted/revised/dropped task
+```
+Attempt 1 (rejected): "Sure! Here are some great task ideas for Whiskers: 1. Brushing 2. Play time"
+  -> validation error: "Output was not valid JSON" -> fed back into a retry prompt
 
-**Confidence Level:** 4/5 -- core scheduling and both AI layers' guardrail/retry logic are covered,
-including edge cases. Not yet covered: `build_daily_schedule`'s behavior when a single task exceeds
-the whole time budget, three-or-more-way conflicts, agent behavior across more than 2 iterations,
-and a live (non-mocked) integration test against the real Gemini API.
+Attempt 2 (accepted): [{"title": "Gentle brushing", "duration_minutes": 10, "priority": "medium",
+                         "frequency": "daily", "reason": "Long-haired breeds like Persian need
+                         frequent brushing to prevent mats."}]
+
+Output:
+  -> Gentle brushing | 10 min | MEDIUM | recurring=True (daily)
+```
+
+**3. Agentic workflow — a suggestion that doesn't fit gets revised, not just rejected**
+
+Input: Biscuit already has an 80-minute "Vet checkup" task; daily budget = 100 minutes (20 free)
+
+```
+RAG candidate: "Long trail hike", 60 min, medium priority
+Agent check: doesn't fit the 20 minutes actually left in the budget -> requests a revision
+Revised response: "Long trail hike", 15 min, medium priority
+Agent result: Revised 'Long trail hike': 60min -> 15min (shortened to fit the 100-minute budget).
+```
+
+## Design Decisions
+
+- **Word-frequency retrieval instead of an embeddings API.** A real RAG pipeline needs a retriever,
+  but pulling in a vector database or an embeddings API call for a handful of markdown files felt
+  like the wrong trade for this project's scale. Cosine similarity over word-frequency vectors is
+  fully transparent (easy to explain exactly what it's doing), deterministic, and testable with zero
+  network access. The trade-off: it's a bag-of-words model, so it can't capture synonyms or deeper
+  semantic similarity the way real embeddings could — acceptable here because the knowledge base is
+  small and curated, not a large or noisy corpus.
+- **Suggestions return as real `Task` objects, not text.** The rubric requires the AI feature to
+  "meaningfully change how the system behaves," so both layers hand back the exact same `Task`
+  dataclass the rest of the app already uses, instead of a separate "AI suggestion" type that would
+  need its own display and integration logic.
+- **A second, separate AI layer for checking feasibility.** The RAG layer's retry only checks that
+  the model's JSON is well-formed — it has no idea whether a suggestion actually fits the owner's
+  day. Rather than asking the LLM to reason about scheduling itself (which it's not reliable at), the
+  agent hands that check to the project's own deterministic `Scheduler` and only calls the LLM back
+  in for the narrow, well-scoped task of revising one specific task. This keeps the parts of the
+  system that must be *correct* (does this fit the time budget?) in code, and reserves the LLM for
+  the parts that benefit from language understanding (what's a reasonable care task, how should this
+  one be shortened).
+- **Nothing is added to the real schedule automatically.** Both AI layers return a report the owner
+  reviews and explicitly applies. This was a deliberate trade-off toward safety/control over
+  convenience — a fully autonomous version would need less clicking, but silently rewriting someone's
+  pet-care schedule felt like the wrong default for a first version.
+- **A hard cap of 2 iterations on the agent's revise loop.** Without a cap, a stubborn model could
+  loop indefinitely. Two iterations (one shot, one revision) was chosen as enough to fix a
+  reasonably-off suggestion without keeping the owner waiting on repeated API calls; if revision
+  still fails, the task is dropped with a stated reason instead of retried forever.
+
+## Testing Summary
+
+**What worked:** the scheduler tests from Modules 1–3 (`tests/test_pawpal.py`) and the new AI tests
+(`tests/test_ai_assistant.py`, `tests/test_agentic_planner.py`) all pass — verified by running the
+underlying logic directly, since `pytest` and `google-generativeai` weren't installable in the
+sandbox used to build this (no network access there). Retrieval, schema validation, the
+self-correcting retry, and the agent's full plan/act/check/revise loop — including the case where a
+revision still doesn't fit and the task is dropped — all behave as designed. The `FakeGeminiClient`
+pattern (scripting model responses instead of hitting the real API) made it possible to test the
+guardrail and revision logic deterministically, including edge cases that would be awkward to force
+a real model into on demand.
+
+**What didn't work / had to be fixed:** an early version of the agentic test suite had a test
+function that declared an unused fixture parameter, which caused a `TypeError` at collection time;
+caught by actually running the tests rather than assuming they'd pass. The uploaded `.gitignore` and
+`README.md` from the original project had also been silently overwritten with pytest-cache-generated
+files at some point in the original folder structure — an easy mistake to miss without diffing
+uploaded files against expected content.
+
+**What I learned:** guardrails are only as good as what they check. The RAG layer's retry checks
+*format*, not *fitness* — it would happily validate a 200-minute "quick walk" suggestion as long as
+the JSON was well-formed. That gap is exactly why the second AI feature exists: real correctness
+checks (does this fit the schedule, does this conflict) belong in deterministic code the project
+already trusts, not in another LLM call hoping the model reasons about it correctly. I also learned
+that testing AI features offline (via a scripted fake client) is not a compromise — it's what makes
+the guardrail and retry logic actually verifiable, since a live model's response varies run to run.
+
+## Reflection
+
+Building the AI layer changed how I thought about "adding AI" to a project — the interesting design
+problem wasn't the prompt, it was deciding which parts of the system the LLM should be trusted with
+and which parts should stay deterministic. The agentic layer only exists because I noticed the RAG
+guardrail wasn't actually checking anything that mattered to a pet owner (does this fit my day?),
+which was a useful lesson in separating "is the output well-formed" from "is the output correct."
+
+> The graded responsible-AI reflection — how I collaborated with AI on this project, one helpful and
+> one flawed AI suggestion, and this system's limitations — is in `model_card.md` (Phase 5), not
+> here.
 
 ## Features
 
-- **Pet & owner management** -- add multiple pets per owner, each tracking its own care tasks
-- **Task creation** -- title, duration, priority, preferred time, optional recurrence (daily/weekly)
-- **Sorting** -- by time (`sort_by_time`) or priority-then-time (`sort_tasks`)
-- **Filtering** -- by pet, completion status, or both (`filter_tasks`)
-- **Conflict warnings** -- overlapping tasks flagged as a warning banner, not a crash
+- **Pet & owner management** — add multiple pets per owner, each tracking its own care tasks
+- **Task creation** — title, duration, priority, preferred time, optional recurrence (daily/weekly)
+- **Sorting** — by time (`sort_by_time`) or priority-then-time (`sort_tasks`)
+- **Filtering** — by pet, completion status, or both (`filter_tasks`)
+- **Conflict warnings** — overlapping tasks flagged as a warning banner, not a crash
   (`get_conflict_warnings`)
-- **Daily recurrence** -- completing a recurring task auto-creates its next occurrence
+- **Daily recurrence** — completing a recurring task auto-creates its next occurrence
   (`mark_task_complete`)
-- **Daily schedule builder** -- greedily fits the highest-priority, non-conflicting tasks into the
+- **Daily schedule builder** — greedily fits the highest-priority, non-conflicting tasks into the
   available time (`build_daily_schedule`)
-- **AI Care Assistant (RAG)** -- retrieval-grounded task suggestions per pet, validated and added
+- **AI Care Assistant (RAG)** — retrieval-grounded task suggestions per pet, validated and added
   straight into the real schedule (`PetCareAssistant.suggest_tasks`)
-- **AI Scheduling Agent (Agentic Workflow)** -- plans suggestions, stages and checks them against
+- **AI Scheduling Agent (Agentic Workflow)** — plans suggestions, stages and checks them against
   the real schedule's time budget and conflicts, and automatically revises anything that doesn't
   fit (`SchedulingAgent.plan_schedule`)
-
-## Diagrams
-
-- `diagrams/system_architecture.mmd` -- system-level view: components (retriever, generator/
-  validator, agent, human checkpoint, offline evaluator/tester), data flow (input -> RAG -> agentic
-  layer -> human review -> real schedule), and where testing/logging sit in the loop.
-- `diagrams/uml_final.mmd` -- class-level view of every class and its relationships (as-built).
-- `diagrams/uml.mmd` -- earlier design draft, kept for reference.
-
-## Architecture
-
-| Feature | Method(s) | Notes |
-|---------|-----------|-------|
-| Task sorting | `Scheduler.sort_by_time()`, `Scheduler.sort_tasks()` | Time-only vs. priority-then-time. Unscheduled tasks sort last. |
-| Filtering | `Scheduler.filter_tasks(pet_name=..., is_complete=...)` | Either filter is optional. |
-| Conflict handling | `Scheduler.detect_conflicts()`, `Scheduler.get_conflict_warnings()` | Raw pairs vs. human-readable strings for the UI/CLI. |
-| Recurring tasks | `Task.next_occurrence_date()`, `Scheduler.mark_task_complete()` | `+1 day` (daily) / `+7 days` (weekly). |
-| AI suggestions (RAG) | `KnowledgeBase.retrieve_for_pet()`, `PetCareAssistant.suggest_tasks()` | Retrieval -> grounded generation -> schema validation -> one self-correcting retry -> real `Task` objects. |
-| AI scheduling agent | `SchedulingAgent.plan_schedule()` | Plan (RAG) -> Act (stage into real `Scheduler`) -> Check (`build_daily_schedule`/`detect_conflicts`) -> Revise (Gemini, up to 2 iterations) -> `AgentPlanResult`. |
 
 ## Project Structure
 
 ```
 app.py                  # Streamlit UI
 main.py                 # CLI demo (scheduler + both AI features)
-pawpal_system.py        # Owner / Pet / Task / Scheduler (core domain logic)
+pawpal_system.py        # Owner / Pet / Task / Scheduler (core domain logic, Modules 1-3)
 ai_assistant.py         # KnowledgeBase + PetCareAssistant (RAG layer)
 agentic_planner.py      # SchedulingAgent (agentic plan/act/check/revise layer)
 knowledge/               # Care-guideline markdown files (retrieval source)
 logs/                    # ai_interactions.log written at runtime
 tests/                   # pytest suite (scheduler + both AI layers, fully offline)
-diagrams/                # uml.mmd (early draft), uml_final.mmd (as-built)
+diagrams/                # system_architecture.mmd, uml.mmd (draft), uml_final.mmd (as-built)
 .env.example             # copy to .env and add GEMINI_API_KEY
 ```
 
@@ -212,50 +241,11 @@ diagrams/                # uml.mmd (early draft), uml_final.mmd (as-built)
    the same time on purpose.
 3. In **Tasks**, switch "Sort by" between Time and Priority, and try the pet/status filters.
 4. Notice the conflict warning banner naming both overlapping tasks.
-5. Click "Mark complete" on the recurring task -- the next occurrence is created automatically.
-6. In **AI Care Suggestions**, pick a pet and click "Suggest care tasks" -- review the grounded
+5. Click "Mark complete" on the recurring task — the next occurrence is created automatically.
+6. In **AI Care Suggestions**, pick a pet and click "Suggest care tasks" — review the grounded
    suggestions, uncheck any you don't want, and add the rest straight into the schedule.
 7. In **AI Scheduling Agent**, pick a pet and a time budget, then click "Plan & fit tasks with AI
-   agent" -- watch it accept, revise, or drop each candidate based on whether it actually fits your
+   agent" — watch it accept, revise, or drop each candidate based on whether it actually fits your
    real schedule, then click "Apply" to add the result.
-8. Click "Generate schedule" -- the app builds a plan that fits the time budget, skips the losing
+8. Click "Generate schedule" — the app builds a plan that fits the time budget, skips the losing
    side of any conflict, and orders remaining tasks by priority (including any AI-added ones).
-
-**Sample CLI output** (`python main.py`, scheduler portion unchanged from prior phase; AI Care
-Suggestions section runs if `GEMINI_API_KEY` is set, otherwise prints "Skipped: ..."):
-
-```
-Owner: Jordan (2 pets, 5 tasks)
-
-All tasks sorted by time (sort_by_time)
----------------------------------------
-  08:00  Morning walk         (30 min, HIGH, Biscuit) [pending] due 2026-07-06
-  08:00  Feeding              (10 min, HIGH, Biscuit) [pending]
-  09:00  Litter box cleaning  (10 min, MEDIUM, Whiskers) [pending]
-  14:00  Vet checkup          (45 min, HIGH, Whiskers) [pending]
-  18:00  Playtime             (15 min, LOW, Biscuit) [pending]
-
-Conflict warnings
-------------------
-  Warning: 'Morning walk' (Biscuit) overlaps with 'Feeding' (Biscuit)
-
-Marked 'Morning walk' complete (was due 2026-07-06).
-Next occurrence auto-created: due 2026-07-07, is_complete=False
-Owner now has 6 tasks (was 5, now includes the new occurrence).
-
-Today's Schedule (fits in 90 minutes)
--------------------------------------
-  08:00  Morning walk         (30 min, HIGH, Biscuit) [done] due 2026-07-06
-  14:00  Vet checkup          (45 min, HIGH, Whiskers) [pending]
-  09:00  Litter box cleaning  (10 min, MEDIUM, Whiskers) [pending]
-
-AI Care Suggestions (RAG)
---------------------------
-  Morning walk         (30 min, HIGH, Biscuit) (daily)
-  Brush coat            (10 min, MEDIUM, Biscuit) (weekly)
-
-AI Scheduling Agent (Agentic Workflow)
-----------------------------------------
-  Revised 'Evening play': 45min -> 20min (shortened to fit the 100-minute budget).
-  revised:  Evening play 45min -> 20min
-```
