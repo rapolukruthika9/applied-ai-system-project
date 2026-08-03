@@ -230,6 +230,10 @@ st.caption(
     "Retrieval-augmented suggestions: grounded in the care guidelines in `knowledge/`, "
     "not just the model's general knowledge. Requires a `GEMINI_API_KEY` (see README)."
 )
+st.caption(
+    "⚠️ General guidance only, not veterinary advice. For a sick, injured, or high-risk pet, "
+    "talk to a vet before changing their care routine."
+)
 
 if not owner.pets:
     st.info("Add a pet first to get AI-suggested care tasks.")
@@ -283,6 +287,10 @@ st.subheader("🧠 AI Scheduling Agent")
 st.caption(
     "Plans care tasks, stages them against your real schedule, checks whether they actually fit "
     "the time budget without conflicts, and revises anything that doesn't -- automatically."
+)
+st.caption(
+    "⚠️ General guidance only, not veterinary advice. For a sick, injured, or high-risk pet, "
+    "talk to a vet before changing their care routine."
 )
 
 if not owner.pets:

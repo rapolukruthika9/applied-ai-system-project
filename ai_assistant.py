@@ -172,6 +172,10 @@ with exactly these keys:
   "reason": one short sentence grounding the suggestion in the guidelines you were given
 
 Base every suggestion on the guidelines provided -- do not invent care advice that contradicts them.
+Suggest routine care tasks only (exercise, feeding, grooming, enrichment, routine vet checkups) --
+never diagnose a condition, recommend medication or dosages, or suggest a specific treatment for a
+sick or injured animal. If the pet's info suggests a health concern, keep the suggestion generic
+(e.g. "vet checkup") rather than prescriptive.
 """
 
 

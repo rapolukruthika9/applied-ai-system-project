@@ -52,7 +52,9 @@ In short, a request flows through four stages:
    API key or network access.
 
 Every attempt at every stage — retrieval, validation, check, revision — is logged to
-`logs/ai_interactions.log`.
+`logs/ai_interactions.log`. The UI also shows a "not veterinary advice" disclaimer next to both AI
+sections, and the RAG system prompt restricts suggestions to routine care only — see `model_card.md`
+for the misuse consideration behind that.
 
 ## Setup Instructions
 
@@ -221,8 +223,8 @@ guardrail wasn't actually checking anything that mattered to a pet owner (does t
 which was a useful lesson in separating "is the output well-formed" from "is the output correct."
 
 > The graded responsible-AI reflection — how I collaborated with AI on this project, one helpful and
-> one flawed AI suggestion, and this system's limitations — is in `model_card.md` (Phase 5), not
-> here.
+> one flawed AI suggestion, and this system's limitations — is in
+> [`model_card.md`](model_card.md), not here.
 
 ## Features
 
@@ -252,6 +254,7 @@ ai_assistant.py         # KnowledgeBase + PetCareAssistant (RAG layer)
 agentic_planner.py      # SchedulingAgent (agentic plan/act/check/revise layer)
 eval_reliability.py     # Standalone reliability evaluation harness (Phase 4)
 EVALUATION.md            # Generated report from eval_reliability.py
+model_card.md            # Responsible-AI reflection (Phase 5)
 knowledge/               # Care-guideline markdown files (retrieval source)
 logs/                    # ai_interactions.log written at runtime
 tests/                   # pytest suite (scheduler + both AI layers, fully offline)
